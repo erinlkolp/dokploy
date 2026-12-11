@@ -11,6 +11,7 @@ import {
 import { db } from "@dokploy/server/db";
 import { isEncrypted } from "@dokploy/server/lib/encryption";
 import type { Destination } from "@dokploy/server/services/destination";
+import { getS3Credentials } from "@dokploy/server/utils/backups/utils";
 import { TRPCError } from "@trpc/server";
 import { desc, eq } from "drizzle-orm";
 import { quote } from "shell-quote";
@@ -45,6 +46,16 @@ const withReadableKey = (destination: Destination) =>
 		? { ...destination, encryptionKey: "" }
 		: destination;
 
+const normalizeCredentials = <
+	T extends { accessKey: string; secretAccessKey: string },
+>(
+	input: T,
+): T => ({
+	...input,
+	accessKey: input.accessKey.trim() ? input.accessKey : "",
+	secretAccessKey: input.secretAccessKey.trim() ? input.secretAccessKey : "",
+});
+
 export const destinationRouter = createTRPCRouter({
 	create: withPermission("destination", "create")
 		.use(requireSensitiveVerification)
@@ -53,7 +64,7 @@ export const destinationRouter = createTRPCRouter({
 			assertEncryptionKeyPresent(input.encryptionEnabled, input.encryptionKey);
 			try {
 				const result = await createDestination(
-					input,
+					normalizeCredentials(input),
 					ctx.session.activeOrganizationId,
 				);
 				await audit(ctx, {
@@ -86,23 +97,20 @@ export const destinationRouter = createTRPCRouter({
 			} = input;
 			try {
 				const rcloneFlags = [
-					`--s3-access-key-id=${quote([accessKey])}`,
-					`--s3-secret-access-key=${quote([secretAccessKey])}`,
-					`--s3-region=${quote([region])}`,
-					`--s3-endpoint=${quote([endpoint])}`,
-					"--s3-no-check-bucket",
-					"--s3-force-path-style",
+					...getS3Credentials({
+						accessKey,
+						secretAccessKey,
+						region,
+						endpoint,
+						provider,
+						additionalFlags: [],
+					}),
 					"--retries 1",
 					"--low-level-retries 1",
 					"--timeout 10s",
 					"--contimeout 5s",
+					...(additionalFlags ?? []),
 				];
-				if (provider) {
-					rcloneFlags.unshift(`--s3-provider=${quote([provider])}`);
-				}
-				if (additionalFlags?.length) {
-					rcloneFlags.push(...additionalFlags);
-				}
 				const rcloneDestination = `:s3:${bucket}`;
 				const rcloneCommand = `rclone ls ${rcloneFlags.join(" ")} ${quote([rcloneDestination])}`;
 
@@ -203,7 +211,7 @@ export const destinationRouter = createTRPCRouter({
 					input.encryptionKey ?? destination.encryptionKey,
 				);
 				const result = await updateDestinationById(input.destinationId, {
-					...input,
+					...normalizeCredentials(input),
 					encryptionKey: destination.encryptionKey
 						? undefined
 						: input.encryptionKey,
