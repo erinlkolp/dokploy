@@ -43,28 +43,57 @@ import { cn } from "@/lib/utils";
 import { api } from "@/utils/api";
 import { S3_PROVIDERS } from "./constants";
 
-const addDestination = z.object({
-	name: z.string().min(1, "Name is required"),
-	provider: z.string().min(1, "Provider is required"),
-	accessKeyId: z.string().min(1, "Access Key Id is required"),
-	secretAccessKey: z.string().min(1, "Secret Access Key is required"),
-	bucket: z.string().min(1, "Bucket is required"),
-	region: z.string(),
-	endpoint: z.string().min(1, "Endpoint is required"),
-	serverId: z.string().optional(),
-	additionalFlags: z
-		.array(
-			z.object({
-				value: z
-					.string()
-					.min(1, "Flag cannot be empty")
-					.regex(ADDITIONAL_FLAG_REGEX, ADDITIONAL_FLAG_ERROR),
-			}),
-		)
-		.optional(),
-	encryptionEnabled: z.boolean(),
-	encryptionKey: z.string(),
-});
+const addDestination = z
+	.object({
+		name: z.string().min(1, "Name is required"),
+		provider: z.string().min(1, "Provider is required"),
+		accessKeyId: z.string(),
+		secretAccessKey: z.string(),
+		bucket: z.string().min(1, "Bucket is required"),
+		region: z.string(),
+		endpoint: z.string(),
+		serverId: z.string().optional(),
+		additionalFlags: z
+			.array(
+				z.object({
+					value: z
+						.string()
+						.min(1, "Flag cannot be empty")
+						.regex(ADDITIONAL_FLAG_REGEX, ADDITIONAL_FLAG_ERROR),
+				}),
+			)
+			.optional(),
+		encryptionEnabled: z.boolean(),
+		encryptionKey: z.string(),
+	})
+	.superRefine((data, ctx) => {
+		const hasAccessKey = data.accessKeyId.trim().length > 0;
+		const hasSecretAccessKey = data.secretAccessKey.trim().length > 0;
+
+		if (hasAccessKey && !hasSecretAccessKey) {
+			ctx.addIssue({
+				code: "custom",
+				message: "Secret Access Key is required when Access Key Id is provided",
+				path: ["secretAccessKey"],
+			});
+		}
+
+		if (!hasAccessKey && hasSecretAccessKey) {
+			ctx.addIssue({
+				code: "custom",
+				message: "Access Key Id is required when Secret Access Key is provided",
+				path: ["accessKeyId"],
+			});
+		}
+
+		if (data.provider !== "AWS" && !data.endpoint.trim()) {
+			ctx.addIssue({
+				code: "custom",
+				message: "Endpoint is required",
+				path: ["endpoint"],
+			});
+		}
+	});
 
 type AddDestination = z.infer<typeof addDestination>;
 
@@ -116,6 +145,7 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 
 	const hasStoredKey = typeof destination?.encryptionKey === "string";
 	const encryptionEnabled = form.watch("encryptionEnabled");
+	const selectedProvider = form.watch("provider");
 
 	const { fields, append, remove } = useFieldArray({
 		control: form.control,
@@ -153,14 +183,17 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 			});
 			return;
 		}
+		const hasKeys =
+			data.accessKeyId.trim().length > 0 &&
+			data.secretAccessKey.trim().length > 0;
 		await mutateAsync({
 			provider: data.provider || "",
-			accessKey: data.accessKeyId,
+			accessKey: hasKeys ? data.accessKeyId : "",
 			bucket: data.bucket,
-			endpoint: data.endpoint,
+			endpoint: data.endpoint.trim(),
 			name: data.name,
 			region: data.region,
-			secretAccessKey: data.secretAccessKey,
+			secretAccessKey: hasKeys ? data.secretAccessKey : "",
 			destinationId: destinationId || "",
 			additionalFlags: data.additionalFlags?.map((f) => f.value) ?? [],
 			encryptionEnabled: data.encryptionEnabled,
@@ -216,13 +249,25 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 		}
 
 		const provider = form.getValues("provider");
-		const accessKey = form.getValues("accessKeyId");
-		const secretKey = form.getValues("secretAccessKey");
+		const accessKey = form.getValues("accessKeyId").trim()
+			? form.getValues("accessKeyId")
+			: "";
+		const secretKey = form.getValues("secretAccessKey").trim()
+			? form.getValues("secretAccessKey")
+			: "";
 		const bucket = form.getValues("bucket");
-		const endpoint = form.getValues("endpoint");
+		const endpoint = form.getValues("endpoint").trim();
 		const region = form.getValues("region");
 
-		const connectionString = `:s3,provider=${provider},access_key_id=${accessKey},secret_access_key=${secretKey},endpoint=${endpoint}${region ? `,region=${region}` : ""}:${bucket}`;
+		const connectionParams = [
+			`provider=${provider}`,
+			...(accessKey && secretKey
+				? [`access_key_id=${accessKey}`, `secret_access_key=${secretKey}`]
+				: ["env_auth=true"]),
+			...(endpoint ? [`endpoint=${endpoint}`] : []),
+			...(region ? [`region=${region}`] : []),
+		];
+		const connectionString = `:s3,${connectionParams.join(",")}:${bucket}`;
 
 		await testConnection({
 			provider,
@@ -344,7 +389,7 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 							render={({ field }) => {
 								return (
 									<FormItem>
-										<FormLabel>Access Key Id</FormLabel>
+										<FormLabel>Access Key Id (Optional)</FormLabel>
 										<FormControl>
 											<Input placeholder={"xcas41dasde"} {...field} />
 										</FormControl>
@@ -359,11 +404,16 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 							render={({ field }) => (
 								<FormItem>
 									<div className="space-y-0.5">
-										<FormLabel>Secret Access Key</FormLabel>
+										<FormLabel>Secret Access Key (Optional)</FormLabel>
 									</div>
 									<FormControl>
 										<Input placeholder={"asd123asdasw"} {...field} />
 									</FormControl>
+									<FormDescription>
+										Leave both keys empty to authenticate using an IAM role
+										(such as an AWS EC2 instance profile) or environment
+										credentials.
+									</FormDescription>
 									<FormMessage />
 								</FormItem>
 							)}
@@ -403,13 +453,21 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 							name="endpoint"
 							render={({ field }) => (
 								<FormItem>
-									<FormLabel>Endpoint</FormLabel>
+									<FormLabel>
+										Endpoint{selectedProvider === "AWS" ? " (Optional)" : ""}
+									</FormLabel>
 									<FormControl>
 										<Input
 											placeholder={"https://us.bucket.aws/s3"}
 											{...field}
 										/>
 									</FormControl>
+									{selectedProvider === "AWS" && (
+										<FormDescription>
+											Optional for AWS S3. Leave empty to use the default
+											regional AWS endpoint.
+										</FormDescription>
+									)}
 									<FormMessage />
 								</FormItem>
 							)}

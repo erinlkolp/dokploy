@@ -87,21 +87,52 @@ export const normalizeS3Path = (prefix: string) => {
 	return normalizedPrefix ? `${normalizedPrefix}/` : "";
 };
 
-export const getS3Credentials = (destination: Destination) => {
+export const getS3Credentials = (
+	destination: Pick<
+		Destination,
+		| "accessKey"
+		| "secretAccessKey"
+		| "region"
+		| "endpoint"
+		| "provider"
+		| "additionalFlags"
+	>,
+) => {
 	const { accessKey, secretAccessKey, region, endpoint, provider } =
 		destination;
-	const rcloneFlags = [
-		`--s3-access-key-id=${quote([accessKey])}`,
-		`--s3-secret-access-key=${quote([secretAccessKey])}`,
-		`--s3-region=${quote([region])}`,
-		`--s3-endpoint=${quote([endpoint])}`,
-		"--s3-no-check-bucket",
-		"--s3-force-path-style",
-	];
+	const hasAccessKey = Boolean(accessKey?.trim());
+	const hasSecretAccessKey = Boolean(secretAccessKey?.trim());
+
+	if (hasAccessKey !== hasSecretAccessKey) {
+		throw new Error(
+			"Both Access Key ID and Secret Access Key must be provided together, or both left empty to use IAM role / environment credentials",
+		);
+	}
+
+	const rcloneFlags: string[] = [];
 
 	if (provider) {
-		rcloneFlags.unshift(`--s3-provider=${quote([provider])}`);
+		rcloneFlags.push(`--s3-provider=${quote([provider])}`);
 	}
+
+	if (hasAccessKey && hasSecretAccessKey) {
+		rcloneFlags.push(
+			`--s3-access-key-id=${quote([accessKey])}`,
+			`--s3-secret-access-key=${quote([secretAccessKey])}`,
+		);
+	} else {
+		rcloneFlags.push("--s3-env-auth=true");
+	}
+
+	if (region) {
+		rcloneFlags.push(`--s3-region=${quote([region])}`);
+	}
+
+	if (endpoint) {
+		rcloneFlags.push(`--s3-endpoint=${quote([endpoint])}`);
+	}
+
+	rcloneFlags.push("--s3-no-check-bucket", "--s3-force-path-style");
 
 	if (destination.additionalFlags?.length) {
 		rcloneFlags.push(...destination.additionalFlags);

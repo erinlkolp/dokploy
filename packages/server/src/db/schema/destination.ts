@@ -66,22 +66,47 @@ const encryptionFields = {
 		.optional(),
 };
 
+const validateKeyPair = (
+	data: { accessKey: string; secretAccessKey: string },
+	ctx: z.RefinementCtx,
+) => {
+	const hasAccessKey = data.accessKey.trim().length > 0;
+	const hasSecretAccessKey = data.secretAccessKey.trim().length > 0;
+
+	if (hasAccessKey && !hasSecretAccessKey) {
+		ctx.addIssue({
+			code: "custom",
+			message: "Secret Access Key is required when Access Key ID is provided",
+			path: ["secretAccessKey"],
+		});
+	}
+
+	if (!hasAccessKey && hasSecretAccessKey) {
+		ctx.addIssue({
+			code: "custom",
+			message: "Access Key ID is required when Secret Access Key is provided",
+			path: ["accessKey"],
+		});
+	}
+};
+
 export const apiCreateDestination = createSchema
 	.pick({
 		name: true,
 		provider: true,
-		accessKey: true,
 		bucket: true,
 		region: true,
 		endpoint: true,
-		secretAccessKey: true,
 		additionalFlags: true,
 	})
 	.required()
 	.extend({
+		accessKey: z.string().default(""),
+		secretAccessKey: z.string().default(""),
 		serverId: z.string().optional(),
 		...encryptionFields,
-	});
+	})
+	.superRefine(validateKeyPair);
 
 export const apiFindOneDestination = z.object({
 	destinationId: z.string().min(1),
@@ -96,17 +121,18 @@ export const apiRemoveDestination = createSchema
 export const apiUpdateDestination = createSchema
 	.pick({
 		name: true,
-		accessKey: true,
 		bucket: true,
 		region: true,
 		endpoint: true,
-		secretAccessKey: true,
 		destinationId: true,
 		provider: true,
 		additionalFlags: true,
 	})
 	.required()
 	.extend({
+		accessKey: z.string().default(""),
+		secretAccessKey: z.string().default(""),
 		serverId: z.string().optional(),
 		...encryptionFields,
-	});
+	})
+	.superRefine(validateKeyPair);
