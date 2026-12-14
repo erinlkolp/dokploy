@@ -1,5 +1,5 @@
 import { createCipheriv, randomBytes } from "node:crypto";
-import { IS_CLOUD } from "@dokploy/server/constants";
+import { ALLOW_HOST_S3_ENV_AUTH, IS_CLOUD } from "@dokploy/server/constants";
 import {
 	DISALLOWED_ADDITIONAL_FLAG_ERROR,
 	isDisallowedAdditionalFlag,
@@ -135,7 +135,7 @@ export const getS3Credentials = (
 				"IAM role / environment authentication is not supported on Dokploy Cloud",
 			);
 		}
-		if (!options?.serverId?.trim()) {
+		if (!options?.serverId?.trim() && !ALLOW_HOST_S3_ENV_AUTH) {
 			throw new Error(
 				"IAM role / environment authentication is only supported on remote servers",
 			);

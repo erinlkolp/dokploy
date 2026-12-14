@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	updateDestinationById: vi.fn(),
 	findServerById: vi.fn(),
 	assertServerAccess: vi.fn(),
+	isInstanceOwner: vi.fn(),
 	execAsync: vi.fn(),
 	execAsyncRemote: vi.fn(),
 	findMany: vi.fn(),
@@ -23,6 +24,9 @@ vi.mock("@dokploy/server/services/permission", () => ({
 vi.mock("@dokploy/server/lib/auth", () => ({ validateRequest: vi.fn() }));
 vi.mock("@dokploy/server/db", () => ({
 	db: { query: { destinations: { findMany: mocks.findMany } } },
+}));
+vi.mock("@dokploy/server/services/admin", () => ({
+	isInstanceOwner: mocks.isInstanceOwner,
 }));
 vi.mock("@dokploy/server/services/destination", () => ({
 	findDestinationById: mocks.findDestinationById,
@@ -65,20 +69,27 @@ const makeDestination = (overrides: Partial<Destination> = {}): Destination =>
 		...overrides,
 	}) as Destination;
 
-const loadModules = async (isCloud: boolean) => {
+const loadModules = async (
+	isCloud: boolean,
+	options?: { allowHostEnvAuth?: boolean },
+) => {
+	const allowHostEnvAuth = !isCloud && Boolean(options?.allowHostEnvAuth);
 	vi.resetModules();
 	vi.doMock("@dokploy/server/constants", async (importOriginal) => ({
 		...(await importOriginal<object>()),
 		IS_CLOUD: isCloud,
+		ALLOW_HOST_S3_ENV_AUTH: allowHostEnvAuth,
 	}));
 	vi.doMock("@dokploy/server", () => ({
 		IS_CLOUD: isCloud,
+		ALLOW_HOST_S3_ENV_AUTH: allowHostEnvAuth,
 		assertServerAccess: mocks.assertServerAccess,
 		createDestination: mocks.createDestination,
 		execAsync: mocks.execAsync,
 		execAsyncRemote: mocks.execAsyncRemote,
 		findDestinationById: mocks.findDestinationById,
 		findServerById: mocks.findServerById,
+		isInstanceOwner: mocks.isInstanceOwner,
 		removeDestinationById: vi.fn(),
 		updateDestinationById: mocks.updateDestinationById,
 	}));
@@ -101,6 +112,7 @@ const loadModules = async (isCloud: boolean) => {
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.assertServerAccess.mockResolvedValue(undefined);
+	mocks.isInstanceOwner.mockResolvedValue(true);
 	mocks.createDestination.mockResolvedValue(makeDestination());
 	mocks.findDestinationById.mockResolvedValue(makeDestination());
 	mocks.updateDestinationById.mockResolvedValue(makeDestination());
@@ -550,5 +562,128 @@ describe("backup.listBackupFiles keyless IAM role enforcement", () => {
 		});
 		expect(mocks.execAsync).not.toHaveBeenCalled();
 		expect(mocks.execAsyncRemote).not.toHaveBeenCalled();
+	});
+});
+
+describe("ALLOW_HOST_S3_ENV_AUTH opt-in for singleton self-hosted hosts", () => {
+	const baseFields = {
+		name: "Singleton EC2 IAM Role Backup",
+		provider: "AWS",
+		bucket: "my-backups",
+		region: "us-east-1",
+		endpoint: "",
+		additionalFlags: [],
+	};
+
+	it("allows getS3Credentials without serverId when ALLOW_HOST_S3_ENV_AUTH is enabled on self-hosted", async () => {
+		const { getS3Credentials } = await loadModules(false, {
+			allowHostEnvAuth: true,
+		});
+		const flags = getS3Credentials(makeDestination());
+		expect(flags).toContain("--s3-env-auth=true");
+	});
+
+	it("still rejects getS3Credentials on Cloud even if allowHostEnvAuth option is requested", async () => {
+		const { getS3Credentials } = await loadModules(true, {
+			allowHostEnvAuth: true,
+		});
+		expect(() => getS3Credentials(makeDestination())).toThrow(
+			"IAM role / environment authentication is not supported on Dokploy Cloud",
+		);
+	});
+
+	it("allows instance owner to create, update, and host-test keyless destinations when ALLOW_HOST_S3_ENV_AUTH is enabled", async () => {
+		mocks.isInstanceOwner.mockResolvedValue(true);
+		const { destinationCaller, backupCaller } = await loadModules(false, {
+			allowHostEnvAuth: true,
+		});
+
+		await expect(destinationCaller.allowHostEnvAuth()).resolves.toBe(true);
+		await destinationCaller.create(baseFields);
+		expect(mocks.createDestination).toHaveBeenCalledTimes(1);
+
+		await destinationCaller.update({
+			...baseFields,
+			destinationId: "dest-1",
+			bucket: "updated-bucket",
+		});
+		expect(mocks.updateDestinationById).toHaveBeenCalledTimes(1);
+
+		await destinationCaller.testConnection(baseFields);
+		expect(mocks.execAsync).toHaveBeenCalledTimes(1);
+		expect(mocks.execAsyncRemote).not.toHaveBeenCalled();
+		const [testCmd] = mocks.execAsync.mock.calls[0] ?? [];
+		expect(testCmd).toContain("--s3-env-auth=true");
+
+		await backupCaller.listBackupFiles({
+			destinationId: "dest-1",
+			search: "",
+		});
+		expect(mocks.execAsync).toHaveBeenCalledTimes(2);
+	});
+
+	it("forbids non-instance-owner from creating, editing, or host-testing keyless destinations when ALLOW_HOST_S3_ENV_AUTH is enabled", async () => {
+		mocks.isInstanceOwner.mockResolvedValue(false);
+		const { destinationCaller } = await loadModules(false, {
+			allowHostEnvAuth: true,
+		});
+
+		await expect(destinationCaller.allowHostEnvAuth()).resolves.toBe(false);
+
+		await expect(destinationCaller.create(baseFields)).rejects.toMatchObject({
+			code: "FORBIDDEN",
+		});
+
+		mocks.findDestinationById.mockResolvedValue(
+			makeDestination({
+				accessKey: "AKIAOLD",
+				secretAccessKey: "SECRETOLD",
+			}),
+		);
+		await expect(
+			destinationCaller.update({
+				...baseFields,
+				destinationId: "dest-1",
+				accessKey: "",
+				secretAccessKey: "",
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+		mocks.findDestinationById.mockResolvedValue(makeDestination());
+		await expect(
+			destinationCaller.update({
+				...baseFields,
+				destinationId: "dest-1",
+				bucket: "other-org-bucket",
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+		await expect(
+			destinationCaller.testConnection({
+				...baseFields,
+				bucket: "other-org-bucket",
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+		expect(mocks.createDestination).not.toHaveBeenCalled();
+		expect(mocks.updateDestinationById).not.toHaveBeenCalled();
+		expect(mocks.execAsync).not.toHaveBeenCalled();
+		expect(mocks.execAsyncRemote).not.toHaveBeenCalled();
+
+		// Non-instance-owner can still test keyless connection on a remote server they have access to
+		await destinationCaller.testConnection({
+			...baseFields,
+			serverId: "srv-1",
+		});
+		expect(mocks.execAsyncRemote).toHaveBeenCalledTimes(1);
+		expect(mocks.execAsync).not.toHaveBeenCalled();
+
+		// Non-instance-owner can still create/test static-key destinations
+		await destinationCaller.create({
+			...baseFields,
+			accessKey: "AKIAEXAMPLE",
+			secretAccessKey: "SECRETEXAMPLE",
+		});
+		expect(mocks.createDestination).toHaveBeenCalledTimes(1);
 	});
 });

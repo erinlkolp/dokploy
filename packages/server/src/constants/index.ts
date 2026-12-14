@@ -3,6 +3,8 @@ import path from "node:path";
 import Docker from "dockerode";
 
 export const IS_CLOUD = process.env.IS_CLOUD === "true";
+export const ALLOW_HOST_S3_ENV_AUTH =
+	!IS_CLOUD && process.env.ALLOW_HOST_S3_ENV_AUTH === "true";
 
 export const getRootAdminIds = () =>
 	(process.env.USER_ADMIN_ID ?? "")

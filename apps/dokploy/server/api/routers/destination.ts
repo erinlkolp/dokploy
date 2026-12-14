@@ -8,8 +8,10 @@ import {
 	removeDestinationById,
 	updateDestinationById,
 } from "@dokploy/server";
+import { ALLOW_HOST_S3_ENV_AUTH } from "@dokploy/server/constants";
 import { db } from "@dokploy/server/db";
 import { isEncrypted } from "@dokploy/server/lib/encryption";
+import { isInstanceOwner } from "@dokploy/server/services/admin";
 import type { Destination } from "@dokploy/server/services/destination";
 import { getS3Credentials } from "@dokploy/server/utils/backups/utils";
 import { TRPCError } from "@trpc/server";
@@ -46,14 +48,33 @@ const withReadableKey = (destination: Destination) =>
 		? { ...destination, encryptionKey: "" }
 		: destination;
 
-const assertEnvAuthAllowed = (accessKey: string, secretAccessKey: string) => {
+const assertEnvAuthAllowed = async (
+	accessKey: string,
+	secretAccessKey: string,
+	userId: string,
+	options?: { serverId?: string | null; isTestConnection?: boolean },
+) => {
 	const hasAccessKey = Boolean(accessKey.trim());
 	const hasSecretAccessKey = Boolean(secretAccessKey.trim());
-	if (IS_CLOUD && !hasAccessKey && !hasSecretAccessKey) {
+	if (hasAccessKey || hasSecretAccessKey) {
+		return;
+	}
+	if (IS_CLOUD) {
 		throw new TRPCError({
 			code: "BAD_REQUEST",
 			message:
 				"Access Key ID and Secret Access Key are required on Dokploy Cloud",
+		});
+	}
+	if (
+		ALLOW_HOST_S3_ENV_AUTH &&
+		!(options?.isTestConnection && options.serverId) &&
+		!(await isInstanceOwner(userId))
+	) {
+		throw new TRPCError({
+			code: "FORBIDDEN",
+			message:
+				"Only the instance owner can configure keyless S3 destinations when host IAM role authentication is enabled",
 		});
 	}
 };
@@ -82,7 +103,11 @@ export const destinationRouter = createTRPCRouter({
 		.input(apiCreateDestination)
 		.mutation(async ({ input, ctx }) => {
 			assertEncryptionKeyPresent(input.encryptionEnabled, input.encryptionKey);
-			assertEnvAuthAllowed(input.accessKey, input.secretAccessKey);
+			await assertEnvAuthAllowed(
+				input.accessKey,
+				input.secretAccessKey,
+				ctx.user.id,
+			);
 			try {
 				const result = await createDestination(
 					normalizeCredentials(input),
@@ -108,7 +133,12 @@ export const destinationRouter = createTRPCRouter({
 		.mutation(async ({ input, ctx }) => {
 			const serverId = input.serverId?.trim() || null;
 			await assertServerAccess(ctx.session, serverId);
-			assertEnvAuthAllowed(input.accessKey, input.secretAccessKey);
+			await assertEnvAuthAllowed(
+				input.accessKey,
+				input.secretAccessKey,
+				ctx.user.id,
+				{ serverId, isTestConnection: true },
+			);
 			const {
 				secretAccessKey,
 				bucket,
@@ -162,6 +192,10 @@ export const destinationRouter = createTRPCRouter({
 				});
 			}
 		}),
+	allowHostEnvAuth: withPermission("destination", "read").query(
+		async ({ ctx }) =>
+			ALLOW_HOST_S3_ENV_AUTH && (await isInstanceOwner(ctx.user.id)),
+	),
 	one: withPermission("destination", "read")
 		.input(apiFindOneDestination)
 		.query(async ({ input, ctx }) => {
@@ -247,7 +281,11 @@ export const destinationRouter = createTRPCRouter({
 							? input.secretAccessKey
 							: ""
 						: destination.secretAccessKey;
-				assertEnvAuthAllowed(nextAccessKey, nextSecretAccessKey);
+				await assertEnvAuthAllowed(
+					nextAccessKey,
+					nextSecretAccessKey,
+					ctx.user.id,
+				);
 				const result = await updateDestinationById(input.destinationId, {
 					...normalizeCredentials(input),
 					encryptionKey: destination.encryptionKey
@@ -263,6 +301,9 @@ export const destinationRouter = createTRPCRouter({
 				});
 				return result;
 			} catch (error) {
+				if (error instanceof TRPCError) {
+					throw error;
+				}
 				throw new TRPCError({
 					code: "BAD_REQUEST",
 					message:

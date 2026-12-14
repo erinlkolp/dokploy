@@ -57,11 +57,15 @@ const destination = {
 	additionalFlags: [],
 };
 
-const loadModule = async (isCloud: boolean) => {
+const loadModule = async (
+	isCloud: boolean,
+	options?: { allowHostEnvAuth?: boolean },
+) => {
 	vi.resetModules();
 	vi.doMock("@dokploy/server/constants", async (importOriginal) => ({
 		...(await importOriginal<object>()),
 		IS_CLOUD: isCloud,
+		ALLOW_HOST_S3_ENV_AUTH: !isCloud && Boolean(options?.allowHostEnvAuth),
 	}));
 	return await import("@dokploy/server/utils/backups/files");
 };
@@ -263,6 +267,24 @@ describe("listBackupFilesByBackupId", () => {
 		const [serverId, command] = mocks.execAsyncRemote.mock.calls[0] ?? [];
 		expect(serverId).toBe("server-1");
 		expect(command).toContain("--s3-env-auth=true");
+	});
+
+	it("allows keyless destinations on the host when ALLOW_HOST_S3_ENV_AUTH is enabled", async () => {
+		const { listBackupFilesByBackupId } = await loadModule(false, {
+			allowHostEnvAuth: true,
+		});
+		mocks.findDestinationById.mockResolvedValue({
+			...destination,
+			accessKey: "",
+			secretAccessKey: "",
+		});
+		mocks.execAsync.mockResolvedValue({ stdout: "[]", stderr: "" });
+		await expect(listBackupFilesByBackupId(ctx, "backup-1")).resolves.toEqual(
+			[],
+		);
+		const [command] = mocks.execAsync.mock.calls[0] ?? [];
+		expect(command).toContain("--s3-env-auth=true");
+		expect(mocks.execAsyncRemote).not.toHaveBeenCalled();
 	});
 
 	it("rejects keyless destinations on Cloud even with a serverId", async () => {

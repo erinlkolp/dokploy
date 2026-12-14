@@ -132,6 +132,8 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 	const utils = api.useUtils();
 	const { data: servers } = api.server.withSSHKey.useQuery();
 	const { data: isCloud } = api.settings.isCloud.useQuery();
+	const { data: allowHostEnvAuth } =
+		api.destination.allowHostEnvAuth.useQuery();
 
 	const { mutateAsync, isError, error, isPending } = destinationId
 		? api.destination.update.useMutation()
@@ -180,7 +182,9 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 	const accessKeyId = form.watch("accessKeyId");
 	const secretAccessKey = form.watch("secretAccessKey");
 	const isKeyless = !isCloud && !accessKeyId.trim() && !secretAccessKey.trim();
-	const showServerSelector = Boolean(isCloud || isKeyless);
+	const showServerSelector = Boolean(
+		isCloud || (isKeyless && !allowHostEnvAuth),
+	);
 
 	const { fields, append, remove } = useFieldArray({
 		control: form.control,
@@ -294,7 +298,13 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 			? form.getValues("secretAccessKey")
 			: "";
 
-		if (!isCloud && !accessKey && !secretKey && !normalizedServerId) {
+		if (
+			!isCloud &&
+			!accessKey &&
+			!secretKey &&
+			!allowHostEnvAuth &&
+			!normalizedServerId
+		) {
 			toast.error(
 				"Please select a remote server to test IAM role authentication",
 			);
@@ -460,11 +470,9 @@ export const HandleDestinations = ({ destinationId }: Props) => {
 									</FormControl>
 									{!isCloud && (
 										<FormDescription>
-											Leave both keys empty to authenticate using an IAM role
-											(such as an AWS EC2 instance profile) or environment
-											credentials. Only supported on remote servers; credentials
-											must be available on each remote server running backups
-											with this destination.
+											{allowHostEnvAuth
+												? "Leave both keys empty to authenticate using an IAM role (such as an AWS EC2 instance profile) or environment credentials on the Dokploy host or remote servers."
+												: "Leave both keys empty to authenticate using an IAM role (such as an AWS EC2 instance profile) or environment credentials. Only supported on remote servers; credentials must be available on each remote server running backups with this destination."}
 										</FormDescription>
 									)}
 									<FormMessage />
